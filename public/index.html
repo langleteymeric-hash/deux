@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151020">
+  <title>À Deux — Réseau social et simulation</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="toast-container" aria-live="polite"></div>
+
+  <section id="auth-view" class="auth-view hidden">
+    <div class="auth-card">
+      <div class="brand brand-large">
+        <span class="brand-mark">À2</span>
+        <div>
+          <h1>À Deux</h1>
+          <p>Votre réseau social de rencontres et de simulation.</p>
+        </div>
+      </div>
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" data-action="auth-tab" data-tab="login">Connexion</button>
+        <button type="button" class="auth-tab" data-action="auth-tab" data-tab="register">Inscription</button>
+      </div>
+      <form id="login-form" data-form="login" class="auth-form">
+        <label class="form-field">Nom d’utilisateur ou e-mail
+          <input name="identifier" autocomplete="username" required placeholder="demo">
+        </label>
+        <label class="form-field">Mot de passe
+          <input name="password" type="password" autocomplete="current-password" required placeholder="••••••••">
+        </label>
+        <button class="btn btn-primary btn-full" type="submit">Se connecter</button>
+      </form>
+      <form id="register-form" data-form="register" class="auth-form hidden">
+        <label class="form-field">Nom affiché
+          <input name="displayName" required maxlength="60" placeholder="Camille">
+        </label>
+        <label class="form-field">Nom d’utilisateur
+          <input name="username" required minlength="3" maxlength="30" pattern="[a-zA-Z0-9_.-]+" placeholder="camille">
+        </label>
+        <label class="form-field">E-mail
+          <input name="email" type="email" required placeholder="camille@exemple.fr">
+        </label>
+        <label class="form-field">Mot de passe
+          <input name="password" type="password" minlength="8" required autocomplete="new-password" placeholder="8 caractères minimum">
+        </label>
+        <button class="btn btn-primary btn-full" type="submit">Créer mon compte</button>
+      </form>
+      <div class="auth-divider"><span>ou</span></div>
+      <button type="button" class="btn btn-secondary btn-full" data-action="demo-login">Explorer avec le compte démo</button>
+      <p class="auth-note">Compte démo : <strong>demo</strong> / <strong>demo1234</strong>. Les profils de personnalités et de personnages sont des simulations clairement identifiables.</p>
+    </div>
+  </section>
+
+  <div id="app-view" class="app-view hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark">À2</span>
+        <div>
+          <strong>À Deux</strong>
+          <small>Social simulation</small>
+        </div>
+      </div>
+      <nav class="side-nav" aria-label="Navigation principale">
+        <button data-action="view" data-view="feed" class="nav-button active"><span>🏠</span> Fil d’actualité</button>
+        <button data-action="view" data-view="catalogue" class="nav-button"><span>🎭</span> Catalogue</button>
+        <button data-action="view" data-view="messages" class="nav-button"><span>💬</span> Messages</button>
+        <button data-action="view" data-view="world" class="nav-button"><span>🌍</span> Mon monde</button>
+        <button data-action="view" data-view="notifications" class="nav-button"><span>🔔</span> Notifications <span id="nav-notification-badge" class="count-badge hidden">0</span></button>
+        <button data-action="view" data-view="profile" class="nav-button"><span>👤</span> Mon profil</button>
+        <button data-action="view" data-view="settings" class="nav-button"><span>⚙️</span> Réglages</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="sidebar-user" class="sidebar-user"></div>
+        <button class="btn btn-ghost btn-full" data-action="logout">Se déconnecter</button>
+      </div>
+    </aside>
+
+    <div class="main-shell">
+      <header class="topbar">
+        <div class="global-search">
+          <input id="global-search-input" type="search" placeholder="Rechercher une actrice, un personnage…" aria-label="Recherche Internet">
+          <button class="btn btn-primary btn-small" data-action="global-search">Rechercher</button>
+        </div>
+        <button class="icon-button notification-button" data-action="view" data-view="notifications" aria-label="Notifications">
+          🔔<span id="top-notification-badge" class="count-badge hidden">0</span>
+        </button>
+      </header>
+      <main id="main-content" class="main-content"></main>
+    </div>
+
+    <nav class="mobile-nav" aria-label="Navigation mobile">
+      <button data-action="view" data-view="feed" class="active">🏠<span>Fil</span></button>
+      <button data-action="view" data-view="catalogue">🎭<span>Catalogue</span></button>
+      <button data-action="view" data-view="messages">💬<span>Messages</span></button>
+      <button data-action="view" data-view="world">🌍<span>Monde</span></button>
+      <button data-action="view" data-view="profile">👤<span>Profil</span></button>
+    </nav>
+  </div>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <button class="modal-close" data-action="close-modal" aria-label="Fermer">×</button>
+      <div id="modal-content"></div>
+    </div>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
