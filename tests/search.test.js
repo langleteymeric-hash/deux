@@ -27,6 +27,12 @@ test('accepte Nefertari Vivi comme personnage fictif', () => {
   assert.equal(categoryFromText('Nefertari Vivi personnage de manga'), 'Manga');
 });
 
+test('accepte les acteurs, chanteurs et personnages alternatifs', () => {
+  assert.equal(isPlausibleCharacter({ name: 'Wednesday Addams', bio: 'Personnage de fiction de la famille Addams.' }), true);
+  assert.equal(isPlausibleCharacter({ name: 'Exemple Acteur', bio: 'Acteur de cinéma.' }), true);
+  assert.equal(realPersonFromText('Wednesday Addams personnage de fiction'), false);
+});
+
 test('rejette les bateaux, villes et pays', () => {
   assert.equal(isPlausibleCharacter({ name: 'Nefertari Vivi (bateau)', bio: 'Bateau de croisière.' }), false);
   assert.equal(isPlausibleCharacter({ name: 'Vivi', bio: 'Commune française.' }), false);

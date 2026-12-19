@@ -83,26 +83,44 @@ function sourceUrl(name, realPerson) {
   return `https://fr.wikipedia.org/w/index.php?search=${encodeURIComponent(name)}`;
 }
 
+const adultFictionalNames = new Set([
+  'Aloy', 'Lara Croft', 'Jill Valentine', 'Claire Redfield', 'Tifa Lockhart', 'Aerith Gainsborough',
+  'Ningguang', 'Xiangling', 'Hu Tao', 'Yelan', 'Ahri', 'Jinx', 'Seraphine', 'Neeko', 'D.Va',
+  'Sombra', 'Widowmaker', 'Mercy', 'Jett', 'Raze', 'Reyna', 'Killjoy', 'Natasha Romanoff',
+  'Wanda Maximoff', 'Ororo Munroe', 'Gamora', 'Diana Prince', 'Galadriel', 'Leia Organa', 'Ahsoka Tano',
+]);
+
 function createCatalogue() {
   const timestamp = now();
-  return catalogueEntries.map(([name, category, realPerson, bio, interests, location]) => ({
-    id: profileId(name),
-    ownerId: null,
-    name,
-    kind: realPerson ? 'personnalite' : 'personnage',
-    category,
-    realPerson,
-    simulation: true,
-    bio,
-    location,
-    interests,
-    photoUrl: '',
-    coverUrl: '',
-    sourceUrls: [sourceUrl(name, realPerson)],
-    createdByProfileId: null,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-  }));
+  return catalogueEntries.map(([name, category, realPerson, bio, interests, location]) => {
+    const adult = realPerson || adultFictionalNames.has(name);
+    return {
+      id: profileId(name),
+      ownerId: null,
+      name,
+      nickname: '',
+      kind: realPerson ? 'personnalite' : 'personnage',
+      category,
+      realPerson,
+      simulation: true,
+      adult,
+      allowRomance: !realPerson && adultFictionalNames.has(name),
+      bio,
+      personality: `Personnalité associée à l’univers de ${category}.`,
+      communicationStyle: 'Naturelle, bienveillante et contextuelle.',
+      history: bio,
+      work: '',
+      location,
+      interests,
+      photoUrl: '',
+      coverUrl: '',
+      gallery: [],
+      sourceUrls: [sourceUrl(name, realPerson)],
+      createdByProfileId: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+  });
 }
 
 function createSeedData() {
@@ -118,11 +136,19 @@ function createSeedData() {
       category: 'Membre',
       realPerson: false,
       simulation: false,
+      adult: true,
+      allowRomance: true,
       bio: 'Bienvenue dans mon univers À Deux.',
+      nickname: '',
+      personality: 'Ouverte, curieuse et bienveillante.',
+      communicationStyle: 'Naturelle et contextuelle.',
+      history: 'Membre de démonstration d’À Deux.',
+      work: '',
       location: 'Paris',
       interests: ['Musique', 'Cinéma', 'Voyages'],
       photoUrl: '',
       coverUrl: '',
+      gallery: [],
       sourceUrls: [],
       createdByProfileId: null,
       createdAt: timestamp,

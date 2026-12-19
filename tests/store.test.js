@@ -13,6 +13,8 @@ test('crée et recharge les données persistantes', async () => {
     assert.equal(store.data.users[0].username, 'demo');
     assert.ok(store.data.profiles.some((profile) => profile.name === 'Nefertari Vivi'));
     assert.ok(store.data.profiles.some((profile) => profile.name === 'Elizabeth Olsen'));
+    assert.ok(Array.isArray(store.data.favorites));
+    assert.ok(store.data.profiles.every((profile) => Array.isArray(profile.gallery)));
     store.data.settings.simulation.intervalMinutes = 15;
     await store.save();
     const reloaded = new Store(file);

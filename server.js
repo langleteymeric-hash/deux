@@ -1,3 +1,4 @@
+require('dotenv').config();
 const path = require('path');
 const { Store } = require('./src/store');
 const { createApp } = require('./src/app');

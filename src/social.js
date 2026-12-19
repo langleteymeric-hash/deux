@@ -12,30 +12,46 @@ function publicProfile(store, profile) {
   if (!profile) return null;
   const followers = store.data.follows.filter((item) => item.followedProfileId === profile.id).length;
   const following = store.data.follows.filter((item) => item.followerProfileId === profile.id).length;
-  const posts = store.data.posts.filter((post) => post.authorProfileId === profile.id).length;
+  const authorPosts = store.data.posts.filter((post) => post.authorProfileId === profile.id);
+  const likes = authorPosts.reduce((total, post) => total + post.reactions.filter((reaction) => ['like', 'love'].includes(reaction.type)).length, 0);
   return {
     id: profile.id,
     name: profile.name,
+    nickname: profile.nickname || '',
     kind: profile.kind,
     category: profile.category,
     realPerson: Boolean(profile.realPerson),
     simulation: Boolean(profile.simulation),
+    adult: Boolean(profile.adult),
+    allowRomance: Boolean(profile.allowRomance) && !profile.realPerson,
     bio: profile.bio || '',
+    personality: profile.personality || '',
+    communicationStyle: profile.communicationStyle || '',
+    history: profile.history || profile.bio || '',
     location: profile.location || '',
     interests: Array.isArray(profile.interests) ? profile.interests : [],
     photoUrl: profile.photoUrl || '',
     coverUrl: profile.coverUrl || '',
+    gallery: Array.isArray(profile.gallery) ? profile.gallery : [],
+    work: profile.work || '',
     sourceUrls: Array.isArray(profile.sourceUrls) ? profile.sourceUrls : [],
     createdByProfileId: profile.createdByProfileId || null,
     createdAt: profile.createdAt,
     updatedAt: profile.updatedAt,
-    counts: { followers, following, posts },
+    counts: { followers, following, posts: authorPosts.length, likes },
   };
 }
 
-function relationshipStatus(affection, rivalry) {
+function canRomance(store, firstProfileId, secondProfileId) {
+  const first = getProfile(store, firstProfileId);
+  const second = getProfile(store, secondProfileId);
+  if (!first || !second || first.realPerson || second.realPerson) return false;
+  return Boolean(first.adult && second.adult && first.allowRomance && second.allowRomance);
+}
+
+function relationshipStatus(affection, rivalry, confidence = 0, romanceAllowed = false) {
   if (rivalry >= 60) return 'rivalité';
-  if (affection >= 60) return 'affection';
+  if (romanceAllowed && affection >= 70 && confidence >= 50) return 'amoureux';
   if (affection >= 25) return 'ami';
   return 'neutral';
 }
@@ -56,6 +72,9 @@ function updateRelationship(store, firstProfileId, secondProfileId, deltas, reas
       fromProfileId: firstProfileId,
       toProfileId: secondProfileId,
       affection: 0,
+      confidence: 0,
+      attachement: 0,
+      jalousie: 0,
       rivalry: 0,
       status: 'neutral',
       history: [],
@@ -64,18 +83,31 @@ function updateRelationship(store, firstProfileId, secondProfileId, deltas, reas
     };
     store.data.relationships.push(relationship);
   }
+  const previousStatus = relationship.status;
   relationship.affection = clamp(relationship.affection + (deltas.affection || 0), 0, 100);
+  relationship.confidence = clamp((relationship.confidence || 0) + (deltas.confidence || 0), 0, 100);
+  relationship.attachement = clamp((relationship.attachement || 0) + (deltas.attachement || 0), 0, 100);
+  relationship.jalousie = clamp((relationship.jalousie || 0) + (deltas.jalousie || 0), 0, 100);
   relationship.rivalry = clamp(relationship.rivalry + (deltas.rivalry || 0), 0, 100);
-  relationship.status = relationshipStatus(relationship.affection, relationship.rivalry);
+  relationship.status = relationshipStatus(relationship.affection, relationship.rivalry, relationship.confidence, canRomance(store, firstProfileId, secondProfileId));
   relationship.lastInteractionAt = now();
   relationship.updatedAt = now();
   relationship.history.push({
     at: now(),
     reason,
     affectionDelta: deltas.affection || 0,
+    confidenceDelta: deltas.confidence || 0,
+    attachementDelta: deltas.attachement || 0,
+    jealousyDelta: deltas.jalousie || 0,
     rivalryDelta: deltas.rivalry || 0,
   });
   relationship.history = relationship.history.slice(-30);
+  if (previousStatus !== relationship.status && ['amoureux', 'rivalité'].includes(relationship.status)) {
+    const first = getProfile(store, firstProfileId);
+    const second = getProfile(store, secondProfileId);
+    addNotification(store, firstProfileId, 'relation', `Votre relation avec ${second.name} est maintenant « ${relationship.status} ».`, '#profile');
+    addNotification(store, secondProfileId, 'relation', `Votre relation avec ${first.name} est maintenant « ${relationship.status} ».`, '#profile');
+  }
   return relationship;
 }
 
@@ -112,6 +144,22 @@ function toggleFollow(store, followerProfileId, followedProfileId) {
   return { following: true, created: true };
 }
 
+function isFavorite(store, userProfileId, profileId) {
+  return (store.data.favorites || []).some((item) => item.userProfileId === userProfileId && item.profileId === profileId);
+}
+
+function toggleFavorite(store, userProfileId, profileId) {
+  if (userProfileId === profileId) return { favorite: false, created: false };
+  store.data.favorites = store.data.favorites || [];
+  const index = store.data.favorites.findIndex((item) => item.userProfileId === userProfileId && item.profileId === profileId);
+  if (index >= 0) {
+    store.data.favorites.splice(index, 1);
+    return { favorite: false, created: false };
+  }
+  store.data.favorites.push({ id: id('favorite'), userProfileId, profileId, createdAt: now() });
+  return { favorite: true, created: true };
+}
+
 function conversationBetween(store, firstProfileId, secondProfileId) {
   return store.data.conversations.find((conversation) => {
     const participants = conversation.participantProfileIds || [];
@@ -141,11 +189,14 @@ module.exports = {
   getProfile,
   getUser,
   publicProfile,
+  canRomance,
   relationshipStatus,
   findRelationship,
   updateRelationship,
   addNotification,
   toggleFollow,
+  isFavorite,
+  toggleFavorite,
   conversationBetween,
   conversationDTO,
 };

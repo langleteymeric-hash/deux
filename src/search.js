@@ -23,7 +23,7 @@ function isPlausibleCharacter(result) {
   const titleText = normalizeText(result.name || result.title || '');
   const text = normalizeText(`${result.name || result.title || ''} ${result.bio || result.description || ''}`);
   if (!text.trim()) return false;
-  const humanPattern = /actrice|actress|chanteuse|singer|influenceuse|influencer|personnalite publique|public figure|femme|woman|mannequin|model|personnage|heroine|character/;
+  const humanPattern = /actrice|actress|acteur|actor|chanteuse|singer|chanteur|influenceuse|influencer|personnalite publique|personne publique|public figure|femme|woman|mannequin|model|personnage|heroine|character/;
   const badPattern = /\b(ville|commune|pays|capitale|fleuve|riviere|bateau|navire|vaisseau|avion|album|chanson|entreprise|societe|association|stade|aeroport|gare|liste de|list of|equipage|crew|groupe)\b/;
   const mediaPattern = /\b(film|serie|album|chanson|jeu video|video game)\b/;
   const characterWord = /personnage|heroine|character/;
@@ -36,7 +36,9 @@ function categoryFromText(value) {
   const text = normalizeText(value);
   if (/chanteuse virtuelle|virtual singer/.test(text)) return 'Chanteuse virtuelle';
   if (/actrice|actress/.test(text)) return 'Actrice';
+  if (/acteur|actor/.test(text)) return 'Acteur';
   if (/chanteuse|singer/.test(text)) return 'Chanteuse';
+  if (/chanteur/.test(text)) return 'Chanteur';
   if (/influenceuse|influencer/.test(text)) return 'Influenceuse';
   if (/manga/.test(text)) return 'Manga';
   if (/anime/.test(text)) return 'Anime';
@@ -52,7 +54,7 @@ function realPersonFromText(value) {
   if (/personnage de fiction|fictional character|manga character|anime character|video game character|jeu video character/.test(text)) {
     return false;
   }
-  return /actrice|actress|chanteuse|singer|influenceuse|influencer|personnalite publique|public figure|femme|woman|mannequin|model/.test(text);
+  return /actrice|actress|acteur|actor|chanteuse|singer|chanteur|influenceuse|influencer|personnalite publique|personne publique|public figure|femme|woman|mannequin|model/.test(text);
 }
 
 async function fetchWithTimeout(url, options = {}) {
@@ -236,6 +238,61 @@ async function googleSearch(variant, apiKey, cx) {
   })).filter((item) => item.sourceUrl && isPlausibleCharacter(item));
 }
 
+async function anilistSearch(variant) {
+  const query = 'query ($search: String) { Character(search: $search) { id name { full alternative } description image { large } siteUrl gender age } }';
+  const data = await fetchJson('https://graphql.anilist.co', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+    body: JSON.stringify({ query, variables: { search: variant } }),
+  });
+  const character = data.data?.Character;
+  if (!character) return [];
+  const alternativeNames = (character.name?.alternative || []).map((name) => cleanText(name, 160)).filter(Boolean);
+  const item = {
+    name: cleanText(character.name?.full, 160),
+    bio: `Personnage de fiction. ${decodeHtml(character.description || '')}`,
+    photoUrl: safeImageUrl(character.image?.large || ''),
+    source: 'AniList',
+    sourceUrl: safeHttpUrl(character.siteUrl),
+    alternativeNames,
+    work: '',
+  };
+  return item.sourceUrl && isPlausibleCharacter(item) ? [item] : [];
+}
+
+async function jikanSearch(variant) {
+  const parameters = new URLSearchParams({ q: variant, limit: '5' });
+  const data = await fetchJson(`https://api.jikan.moe/v4/characters?${parameters.toString()}`);
+  return (data.data || []).map((item) => ({
+    name: cleanText(item.name, 160),
+    bio: `Personnage de fiction. ${decodeHtml(item.about || '')}`,
+    photoUrl: safeImageUrl(item.images?.jpg?.image_url || ''),
+    source: 'Jikan / MyAnimeList',
+    sourceUrl: safeHttpUrl(item.url),
+    alternativeNames: (item.titles || []).map((title) => cleanText(title, 160)).filter(Boolean),
+    work: '',
+  })).filter((item) => item.sourceUrl && isPlausibleCharacter(item));
+}
+
+async function tmdbSearch(variant, apiKey) {
+  const parameters = new URLSearchParams({
+    api_key: apiKey,
+    query: variant,
+    include_adult: 'false',
+    language: 'fr-FR',
+  });
+  const data = await fetchJson(`https://api.themoviedb.org/3/search/person?${parameters.toString()}`);
+  return (data.results || []).map((item) => ({
+    name: cleanText(item.name, 160),
+    bio: `Acteur ou actrice de cinéma et de télévision. Travaux connus : ${(item.known_for || []).map((work) => work.title || work.name).filter(Boolean).join(', ')}.`,
+    photoUrl: safeImageUrl(item.profile_path ? `https://image.tmdb.org/t/p/w500${item.profile_path}` : ''),
+    source: 'TMDB',
+    sourceUrl: `https://www.themoviedb.org/person/${item.id}`,
+    work: (item.known_for || []).map((work) => work.title || work.name).filter(Boolean).join(', '),
+    alternativeNames: [],
+  })).filter((item) => item.sourceUrl && isPlausibleCharacter(item));
+}
+
 function mergeResults(results) {
   const merged = new Map();
   results.forEach((result) => {
@@ -248,6 +305,9 @@ function mergeResults(results) {
       existing.photoUrl = existing.photoUrl || result.photoUrl;
       existing.sourceUrls = [...new Set([...existing.sourceUrls, result.sourceUrl].filter(Boolean))];
       existing.sources = [...new Set([...existing.sources, result.source])];
+      existing.work = existing.work || result.work || '';
+      existing.alternativeNames = [...new Set([...(existing.alternativeNames || []), ...(result.alternativeNames || [])])];
+      existing.gallery = [...new Set([...(existing.gallery || []), ...(result.photoUrl ? [result.photoUrl] : [])])];
       existing.variantsUsed = [...new Set([...(existing.variantsUsed || []), ...(result.variantsUsed || [])])];
       return;
     }
@@ -262,6 +322,9 @@ function mergeResults(results) {
       sources: [result.source],
       sourceUrl: result.sourceUrl,
       sourceUrls: [result.sourceUrl].filter(Boolean),
+      work: cleanText(result.work, 300),
+      alternativeNames: result.alternativeNames || [],
+      gallery: result.photoUrl ? [result.photoUrl] : [],
       variantsUsed: result.variantsUsed || [],
       simulation: true,
     });
@@ -280,6 +343,11 @@ async function searchCharacters(query, keys = {}) {
     tasks.push({ label: `Wikidata (${variant})`, promise: wikidataSearch(variant).then((items) => items.map((item) => ({ ...item, variantsUsed: [variant] }))) });
   });
   tasks.push({ label: 'DuckDuckGo', promise: duckDuckGoSearch(variants[0]).then((items) => items.map((item) => ({ ...item, variantsUsed: [variants[0]] }))) });
+  tasks.push({ label: 'AniList', promise: anilistSearch(variants[0]).then((items) => items.map((item) => ({ ...item, variantsUsed: [variants[0]] }))) });
+  tasks.push({ label: 'Jikan / MyAnimeList', promise: jikanSearch(variants[0]).then((items) => items.map((item) => ({ ...item, variantsUsed: [variants[0]] }))) });
+  if (keys.tmdbApiKey) {
+    tasks.push({ label: 'TMDB', promise: tmdbSearch(variants[0], keys.tmdbApiKey).then((items) => items.map((item) => ({ ...item, variantsUsed: [variants[0]] }))) });
+  }
   if (keys.braveSearchApiKey) {
     tasks.push({ label: 'Brave Search', promise: braveSearch(variants[0], keys.braveSearchApiKey).then((items) => items.map((item) => ({ ...item, variantsUsed: [variants[0]] }))) });
   }
@@ -296,14 +364,16 @@ async function searchCharacters(query, keys = {}) {
       warnings.push(`${tasks[index].label} est momentanément indisponible.`);
     }
   });
-  const normalizedQuery = normalizeText(query);
+  const normalizedQueries = [...new Set(nameVariants(query).map(normalizeText))];
   const rankedResults = mergeResults(results)
     .map((result) => {
-      const name = normalizeText(result.name);
+      const names = [result.name, ...(result.alternativeNames || [])].map(normalizeText).filter(Boolean);
       let score = 0;
-      if (name === normalizedQuery) score = 3;
-      else if (name.includes(normalizedQuery)) score = 2;
-      else if (normalizedQuery.includes(name)) score = 1;
+      normalizedQueries.forEach((normalizedQuery) => {
+        if (names.includes(normalizedQuery)) score = Math.max(score, 3);
+        else if (names.some((name) => name.includes(normalizedQuery))) score = Math.max(score, 2);
+        else if (names.some((name) => normalizedQuery.includes(name))) score = Math.max(score, 1);
+      });
       return { result, score };
     })
     .filter((item) => item.score > 0)
@@ -324,4 +394,7 @@ module.exports = {
   realPersonFromText,
   searchCharacters,
   mergeResults,
+  anilistSearch,
+  jikanSearch,
+  tmdbSearch,
 };

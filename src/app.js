@@ -15,7 +15,8 @@ const auth = require('./auth');
 const social = require('./social');
 const { addNotification, updateRelationship } = social;
 const { searchCharacters } = require('./search');
-const { runSimulation, generateReply, extractTopic } = require('./simulation');
+const { runSimulation, extractTopic } = require('./simulation');
+const { generateConversationResponse } = require('./ai');
 
 function createApp({ store }) {
   const app = express();
@@ -55,8 +56,10 @@ function createApp({ store }) {
       body: post.body,
       imageUrl: post.imageUrl || '',
       createdAt: post.createdAt,
+      updatedAt: post.updatedAt || null,
       comments: post.comments.map((comment) => ({
         id: comment.id,
+        parentCommentId: comment.parentCommentId || null,
         body: comment.body,
         createdAt: comment.createdAt,
         author: social.publicProfile(store, social.getProfile(store, comment.authorProfileId)),
@@ -73,6 +76,9 @@ function createApp({ store }) {
         braveSearchApiKey: Boolean(store.data.settings.apiKeys.braveSearchApiKey || process.env.BRAVE_SEARCH_API_KEY),
         googleSearchApiKey: Boolean(store.data.settings.apiKeys.googleSearchApiKey || process.env.GOOGLE_SEARCH_API_KEY),
         googleSearchCx: Boolean(store.data.settings.apiKeys.googleSearchCx || process.env.GOOGLE_SEARCH_CX),
+        tmdbApiKey: Boolean(store.data.settings.apiKeys.tmdbApiKey || process.env.TMDB_API_KEY),
+        aiApiKey: Boolean(store.data.settings.apiKeys.aiApiKey || process.env.MISTRAL_API_KEY),
+        aiBaseUrl: store.data.settings.apiKeys.aiBaseUrl || process.env.MISTRAL_API_BASE_URL || 'https://api.mistral.ai/v1',
       },
       simulation: { ...store.data.settings.simulation },
     };
@@ -83,6 +89,7 @@ function createApp({ store }) {
       braveSearchApiKey: store.data.settings.apiKeys.braveSearchApiKey || process.env.BRAVE_SEARCH_API_KEY || '',
       googleSearchApiKey: store.data.settings.apiKeys.googleSearchApiKey || process.env.GOOGLE_SEARCH_API_KEY || '',
       googleSearchCx: store.data.settings.apiKeys.googleSearchCx || process.env.GOOGLE_SEARCH_CX || '',
+      tmdbApiKey: store.data.settings.apiKeys.tmdbApiKey || process.env.TMDB_API_KEY || '',
     };
   }
 
@@ -94,21 +101,34 @@ function createApp({ store }) {
     const interests = Array.isArray(payload.interests)
       ? payload.interests.map((item) => cleanText(item, 40)).filter(Boolean).slice(0, 10)
       : [];
+    const galleryValues = Array.isArray(payload.gallery) ? payload.gallery : String(payload.gallery || '').split(/\n+/);
+    const photoUrl = safeImageUrl(payload.photoUrl);
+    const gallery = galleryValues.map(safeImageUrl).filter(Boolean).slice(0, 12);
+    if (photoUrl && !gallery.includes(photoUrl)) gallery.unshift(photoUrl);
     const timestamp = now();
     const realPerson = Boolean(payload.realPerson);
+    const adult = realPerson ? true : Boolean(payload.adult);
     return {
       id: id('prf'),
       ownerId: null,
       name,
+      nickname: cleanText(payload.nickname, 80),
       kind: realPerson ? 'personnalite' : 'personnage',
       category: cleanText(payload.category, 60) || (realPerson ? 'Personnalité publique' : 'Personnage'),
       realPerson,
       simulation: true,
+      adult,
+      allowRomance: !realPerson && adult && Boolean(payload.allowRomance),
       bio: cleanText(payload.bio, 1000) || 'Profil simulé créé manuellement.',
+      personality: cleanText(payload.personality, 1000),
+      communicationStyle: cleanText(payload.communicationStyle, 500),
+      history: cleanText(payload.history, 1500) || cleanText(payload.bio, 1000),
+      work: cleanText(payload.work, 300),
       location: cleanText(payload.location, 120),
       interests,
-      photoUrl: safeImageUrl(payload.photoUrl),
-      coverUrl: '',
+      photoUrl,
+      coverUrl: safeImageUrl(payload.coverUrl),
+      gallery,
       sourceUrls,
       createdByProfileId: req.profile.id,
       createdAt: timestamp,
@@ -143,11 +163,19 @@ function createApp({ store }) {
       category: 'Membre',
       realPerson: false,
       simulation: false,
+      adult: false,
+      allowRomance: true,
       bio: '',
+      nickname: '',
+      personality: '',
+      communicationStyle: '',
+      history: '',
+      work: '',
       location: '',
       interests: [],
       photoUrl: '',
       coverUrl: '',
+      gallery: [],
       sourceUrls: [],
       createdByProfileId: null,
       createdAt: timestamp,
@@ -241,7 +269,17 @@ function createApp({ store }) {
     const post = findPost(req.params.postId);
     const body = cleanText(req.body.body, 1000);
     if (!body) throw httpError(400, 'Le commentaire ne peut pas être vide.');
-    post.comments.push({ id: id('comment'), authorProfileId: req.profile.id, body, createdAt: now() });
+    const parentCommentId = cleanText(req.body.parentCommentId, 80);
+    if (parentCommentId && !post.comments.some((comment) => comment.id === parentCommentId)) {
+      throw httpError(400, 'Le commentaire parent est introuvable.');
+    }
+    post.comments.push({ id: id('comment'), parentCommentId: parentCommentId || null, authorProfileId: req.profile.id, body, createdAt: now() });
+    if (parentCommentId) {
+      const parent = post.comments.find((comment) => comment.id === parentCommentId);
+      if (parent.authorProfileId !== req.profile.id) {
+        addNotification(store, parent.authorProfileId, 'commentaire', `${req.profile.name} a répondu à votre commentaire.`, '#feed');
+      }
+    }
     updateRelationship(store, req.profile.id, post.authorProfileId, { affection: 2 }, 'Commentaire publié');
     if (post.authorProfileId !== req.profile.id) {
       addNotification(store, post.authorProfileId, 'commentaire', `${req.profile.name} a commenté votre publication.`, '#feed');
@@ -264,6 +302,19 @@ function createApp({ store }) {
       const deltas = ['angry', 'sad'].includes(type) ? { affection: -2, rivalry: 3 } : { affection: 1 };
       updateRelationship(store, req.profile.id, post.authorProfileId, deltas, 'Réaction à une publication');
     }
+    await store.save();
+    res.json({ post: postDTO(post, req.profile.id) });
+  }));
+
+  app.patch('/api/posts/:postId', ah(async (req, res) => {
+    const post = findPost(req.params.postId);
+    if (post.authorProfileId !== req.profile.id) throw httpError(403, 'Vous ne pouvez pas modifier cette publication.');
+    const body = req.body.body !== undefined ? cleanText(req.body.body, 2000) : post.body;
+    const imageUrl = req.body.imageUrl !== undefined ? safeImageUrl(req.body.imageUrl) : post.imageUrl;
+    if (!body && !imageUrl) throw httpError(400, 'La publication ne peut pas être vide.');
+    post.body = body;
+    post.imageUrl = imageUrl;
+    post.updatedAt = now();
     await store.save();
     res.json({ post: postDTO(post, req.profile.id) });
   }));
@@ -302,6 +353,7 @@ function createApp({ store }) {
         .sort((first, second) => new Date(second.createdAt) - new Date(first.createdAt))
         .map((post) => postDTO(post, req.profile.id)),
       isFollowing: store.data.follows.some((follow) => follow.followerProfileId === req.profile.id && follow.followedProfileId === profile.id),
+      isFavorite: social.isFavorite(store, req.profile.id, profile.id),
       relationship: relationship ? {
         ...relationship,
         otherProfile: social.publicProfile(store, social.getProfile(store, otherProfileId)),
@@ -313,13 +365,22 @@ function createApp({ store }) {
     const name = req.body.name !== undefined ? cleanText(req.body.name, 60) : req.profile.name;
     if (!name) throw httpError(400, 'Le nom ne peut pas être vide.');
     req.profile.name = name;
+    req.profile.nickname = req.body.nickname !== undefined ? cleanText(req.body.nickname, 80) : req.profile.nickname;
     req.profile.bio = req.body.bio !== undefined ? cleanText(req.body.bio, 1000) : req.profile.bio;
+    req.profile.personality = req.body.personality !== undefined ? cleanText(req.body.personality, 1000) : req.profile.personality;
+    req.profile.communicationStyle = req.body.communicationStyle !== undefined ? cleanText(req.body.communicationStyle, 500) : req.profile.communicationStyle;
+    req.profile.history = req.body.history !== undefined ? cleanText(req.body.history, 1500) : req.profile.history;
     req.profile.location = req.body.location !== undefined ? cleanText(req.body.location, 120) : req.profile.location;
     if (Array.isArray(req.body.interests)) {
       req.profile.interests = req.body.interests.map((item) => cleanText(item, 40)).filter(Boolean).slice(0, 10);
     }
+    if (req.body.gallery !== undefined) {
+      const values = Array.isArray(req.body.gallery) ? req.body.gallery : String(req.body.gallery).split(/\n+/);
+      req.profile.gallery = values.map(safeImageUrl).filter(Boolean).slice(0, 12);
+    }
     if (req.body.photoUrl !== undefined) req.profile.photoUrl = safeImageUrl(req.body.photoUrl);
     if (req.body.coverUrl !== undefined) req.profile.coverUrl = safeImageUrl(req.body.coverUrl);
+    if (req.body.adult !== undefined) req.profile.adult = Boolean(req.body.adult);
     req.profile.updatedAt = now();
     req.user.displayName = name;
     await store.save();
@@ -339,7 +400,12 @@ function createApp({ store }) {
   app.post('/api/profiles/import', ah(async (req, res) => {
     const existing = store.data.profiles.find((item) => item.ownerId === null && normalizeText(item.name) === normalizeText(req.body.name || ''));
     if (existing) return res.json({ profile: social.publicProfile(store, existing), duplicate: true });
-    const profile = buildCharacterProfile(req, req.body);
+    const payload = {
+      ...req.body,
+      nickname: req.body.nickname || req.body.alternativeNames?.[0] || '',
+      gallery: req.body.gallery || (req.body.photoUrl ? [req.body.photoUrl] : []),
+    };
+    const profile = buildCharacterProfile(req, payload);
     store.data.profiles.push(profile);
     await store.save();
     res.status(201).json({ profile: social.publicProfile(store, profile), duplicate: false });
@@ -359,6 +425,92 @@ function createApp({ store }) {
     await store.save();
     res.json({ following: result.following, profile: social.publicProfile(store, profile) });
   }));
+
+  app.post('/api/profiles/:profileId/favorite', ah(async (req, res) => {
+    const profile = social.getProfile(store, req.params.profileId);
+    if (!profile) throw httpError(404, 'Profil introuvable.');
+    const result = social.toggleFavorite(store, req.profile.id, profile.id);
+    await store.save();
+    res.json({ favorite: result.favorite, profile: social.publicProfile(store, profile) });
+  }));
+
+  app.post('/api/profiles/:profileId/meet', ah(async (req, res) => {
+    const profile = social.getProfile(store, req.params.profileId);
+    if (!profile || profile.id === req.profile.id) throw httpError(400, 'Personnage de rencontre invalide.');
+    let conversation = social.conversationBetween(store, req.profile.id, profile.id);
+    if (!conversation) {
+      conversation = {
+        id: id('conv'),
+        participantProfileIds: [req.profile.id, profile.id],
+        messages: [],
+        context: { lastTopic: 'Rencontre au Café Lumière', messageCount: 0 },
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      store.data.conversations.push(conversation);
+    }
+    conversation.messages.push({ id: id('msg'), senderProfileId: profile.id, body: 'Rencontre simulée au Café Lumière. Je suis contente de te retrouver ; comment se passe ta journée ?', createdAt: now() });
+    conversation.context = { ...conversation.context, lastTopic: 'Rencontre au Café Lumière', messageCount: conversation.messages.length };
+    conversation.updatedAt = now();
+    updateRelationship(store, req.profile.id, profile.id, { affection: 3, confidence: 1 }, 'Rencontre au Café Lumière');
+    addNotification(store, req.profile.id, 'rencontre', `Rencontre avec ${profile.name} au Café Lumière.`, '#messages');
+    await store.save();
+    res.status(201).json({ conversation: social.conversationDTO(store, conversation, req.profile.id) });
+  }));
+
+  app.get('/api/favorites', (req, res) => {
+    const profiles = (store.data.favorites || [])
+      .filter((favorite) => favorite.userProfileId === req.profile.id)
+      .map((favorite) => social.getProfile(store, favorite.profileId))
+      .filter(Boolean)
+      .map((profile) => social.publicProfile(store, profile));
+    res.json({ profiles });
+  });
+
+  app.get('/api/subscriptions', (req, res) => {
+    const profiles = store.data.follows
+      .filter((follow) => follow.followerProfileId === req.profile.id)
+      .map((follow) => social.getProfile(store, follow.followedProfileId))
+      .filter(Boolean)
+      .map((profile) => social.publicProfile(store, profile));
+    res.json({ profiles });
+  });
+
+  app.get('/api/discover', (req, res) => {
+    const followedIds = new Set(store.data.follows.filter((follow) => follow.followerProfileId === req.profile.id).map((follow) => follow.followedProfileId));
+    const suggestedProfiles = store.data.profiles
+      .filter((profile) => profile.ownerId === null && !followedIds.has(profile.id))
+      .sort((first, second) => store.data.follows.filter((follow) => follow.followedProfileId === second.id).length - store.data.follows.filter((follow) => follow.followedProfileId === first.id).length)
+      .slice(0, 6)
+      .map((profile) => social.publicProfile(store, profile));
+    const byPopularity = (post) => post.reactions.length + post.comments.length * 2;
+    const popularPosts = [...store.data.posts].sort((first, second) => byPopularity(second) - byPopularity(first)).slice(0, 5).map((post) => postDTO(post, req.profile.id));
+    const followingPosts = store.data.posts
+      .filter((post) => followedIds.has(post.authorProfileId))
+      .sort((first, second) => new Date(second.createdAt) - new Date(first.createdAt))
+      .slice(0, 10)
+      .map((post) => postDTO(post, req.profile.id));
+    const tags = new Map();
+    store.data.posts.forEach((post) => {
+      const author = social.getProfile(store, post.authorProfileId);
+      (author?.interests || []).forEach((interest) => tags.set(interest, (tags.get(interest) || 0) + 1));
+      (post.body.match(/#[a-zA-Z0-9À-ÿ_]+/g) || []).forEach((tag) => tags.set(tag, (tags.get(tag) || 0) + 1));
+    });
+    const trending = [...tags.entries()].sort((first, second) => second[1] - first[1]).slice(0, 10).map(([tag, count]) => ({ tag, count }));
+    res.json({ suggestedProfiles, popularPosts, followingPosts, trending });
+  });
+
+  app.get('/api/me/activity', (req, res) => {
+    const activities = [];
+    store.data.posts.filter((post) => post.authorProfileId === req.profile.id).forEach((post) => activities.push({ type: 'publication', body: post.body, createdAt: post.createdAt, postId: post.id }));
+    store.data.posts.forEach((post) => post.comments.filter((comment) => comment.authorProfileId === req.profile.id).forEach((comment) => activities.push({ type: 'commentaire', body: comment.body, createdAt: comment.createdAt, postId: post.id })));
+    store.data.conversations.forEach((conversation) => conversation.messages.filter((message) => message.senderProfileId === req.profile.id).forEach((message) => activities.push({ type: 'message', body: message.body, createdAt: message.createdAt, conversationId: conversation.id })));
+    store.data.follows.filter((follow) => follow.followerProfileId === req.profile.id).forEach((follow) => activities.push({ type: 'abonnement', body: social.getProfile(store, follow.followedProfileId)?.name || 'Profil', createdAt: follow.createdAt, profileId: follow.followedProfileId }));
+    (store.data.favorites || []).filter((favorite) => favorite.userProfileId === req.profile.id).forEach((favorite) => activities.push({ type: 'favori', body: social.getProfile(store, favorite.profileId)?.name || 'Profil', createdAt: favorite.createdAt, profileId: favorite.profileId }));
+    store.data.relationships.filter((relationship) => relationship.fromProfileId === req.profile.id || relationship.toProfileId === req.profile.id).forEach((relationship) => activities.push({ type: 'relation', body: relationship.status, createdAt: relationship.updatedAt, relationshipId: relationship.id }));
+    activities.sort((first, second) => new Date(second.createdAt) - new Date(first.createdAt));
+    res.json({ activities: activities.slice(0, 30) });
+  });
 
   app.get('/api/search/characters', ah(async (req, res) => {
     const result = await searchCharacters(cleanText(req.query.q, 120), searchKeys());
@@ -400,21 +552,43 @@ function createApp({ store }) {
 
   app.post('/api/conversations/:conversationId/messages', ah(async (req, res) => {
     const conversation = findConversation(req.params.conversationId, req.profile.id);
-    const body = cleanText(req.body.body, 2000);
+    let body = cleanText(req.body.body, 2000);
+    const choiceId = cleanText(req.body.choiceId, 80);
+    if (choiceId) {
+      const choiceMessage = [...conversation.messages].reverse().find((message) => (message.choices || []).some((choice) => choice.id === choiceId));
+      const choice = choiceMessage?.choices.find((item) => item.id === choiceId);
+      if (!choice) throw httpError(400, 'Ce choix de dialogue a expiré.');
+      body = cleanText(choice.label, 2000);
+      choiceMessage.choices = [];
+    }
     if (!body) throw httpError(400, 'Le message ne peut pas être vide.');
     const otherProfileId = conversation.participantProfileIds.find((profileId) => profileId !== req.profile.id);
     const otherProfile = social.getProfile(store, otherProfileId);
     if (!otherProfile) throw httpError(404, 'Personnage introuvable.');
     conversation.messages.push({ id: id('msg'), senderProfileId: req.profile.id, body, createdAt: now() });
     conversation.context = {
+      ...conversation.context,
       lastTopic: extractTopic(body) || conversation.context?.lastTopic || '',
       messageCount: conversation.messages.length,
     };
-    const replyBody = generateReply(otherProfile, conversation, body, req.profile.name);
-    conversation.messages.push({ id: id('msg'), senderProfileId: otherProfile.id, body: replyBody, createdAt: now() });
+    const aiResult = await generateConversationResponse({
+      profile: otherProfile,
+      conversation,
+      userMessage: body,
+      targetName: req.profile.name,
+      apiKey: store.data.settings.apiKeys.aiApiKey || process.env.MISTRAL_API_KEY || '',
+      baseUrl: store.data.settings.apiKeys.aiBaseUrl || process.env.MISTRAL_API_BASE_URL || '',
+    });
+    let replyBody = aiResult.body;
+    const normalizedReply = normalizeText(replyBody);
+    const explicitContent = /sexe|nu|intime|bain ensemble/.test(normalizedReply);
+    const inappropriateRomance = !social.canRomance(store, req.profile.id, otherProfile.id) && /amour|amoureuse|rencard/.test(normalizedReply);
+    if (explicitContent || inappropriateRomance) replyBody = 'Parlons de nos passions et organisons plutôt une rencontre amicale au Café Lumière.';
+    conversation.messages.push({ id: id('msg'), senderProfileId: otherProfile.id, body: replyBody, choices: aiResult.choices, aiMode: aiResult.mode, createdAt: now() });
+    conversation.context.aiMode = aiResult.mode;
     conversation.updatedAt = now();
     const negative = /déteste|horrible|nul|je te déteste/.test(normalizeText(body));
-    updateRelationship(store, req.profile.id, otherProfile.id, negative ? { affection: -3, rivalry: 5 } : { affection: 2 }, 'Message privé');
+    updateRelationship(store, req.profile.id, otherProfile.id, negative ? { affection: -3, rivalry: 5 } : { affection: 2, confidence: 1, attachement: 1 }, 'Message privé');
     const otherUser = store.data.users.find((user) => user.profileId === otherProfile.id);
     if (otherUser) addNotification(store, otherProfile.id, 'message', `${req.profile.name} vous a envoyé un message.`, '#messages');
     await store.save();
@@ -422,6 +596,8 @@ function createApp({ store }) {
     res.status(201).json({
       conversation: social.conversationDTO(store, conversation, req.profile.id),
       reply: { ...reply, sender: social.publicProfile(store, otherProfile) },
+      aiMode: aiResult.mode,
+      warning: aiResult.warning || null,
     });
   }));
 
@@ -484,6 +660,40 @@ function createApp({ store }) {
     res.json({ isAttending: attending, attendees: event.attendees });
   }));
 
+  app.post('/api/events/:eventId/meet', ah(async (req, res) => {
+    const event = store.data.events.find((item) => item.id === req.params.eventId);
+    if (!event) throw httpError(404, 'Événement introuvable.');
+    const profile = social.getProfile(store, req.body.profileId);
+    if (!profile || profile.id === req.profile.id) throw httpError(400, 'Personnage de rencontre invalide.');
+    if (!event.attendees.includes(profile.id) && event.createdByProfileId !== profile.id) {
+      throw httpError(400, 'Ce personnage ne participe pas à cet événement.');
+    }
+    let conversation = social.conversationBetween(store, req.profile.id, profile.id);
+    if (!conversation) {
+      conversation = {
+        id: id('conv'),
+        participantProfileIds: [req.profile.id, profile.id],
+        messages: [],
+        context: { lastTopic: event.title, messageCount: 0 },
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      store.data.conversations.push(conversation);
+    }
+    conversation.messages.push({
+      id: id('msg'),
+      senderProfileId: profile.id,
+      body: `Rencontre simulée à « ${event.title} »${event.placeId ? ` dans ${store.data.places.find((place) => place.id === event.placeId)?.name || 'un lieu commun'}` : ''}. Comment ça se passe ?`,
+      createdAt: now(),
+    });
+    conversation.context = { ...conversation.context, lastTopic: event.title, messageCount: conversation.messages.length };
+    conversation.updatedAt = now();
+    updateRelationship(store, req.profile.id, profile.id, { affection: 3, confidence: 1 }, 'Rencontre à un événement');
+    addNotification(store, req.profile.id, 'rencontre', `Rencontre avec ${profile.name} à « ${event.title} ».`, '#messages');
+    await store.save();
+    res.status(201).json({ conversation: social.conversationDTO(store, conversation, req.profile.id) });
+  }));
+
   app.get('/api/notifications', (req, res) => {
     const notifications = store.data.notifications
       .filter((notification) => notification.recipientProfileId === req.profile.id)
@@ -512,11 +722,16 @@ function createApp({ store }) {
 
   app.patch('/api/settings', ah(async (req, res) => {
     const keys = req.body.apiKeys || {};
-    ['braveSearchApiKey', 'googleSearchApiKey', 'googleSearchCx'].forEach((key) => {
+    ['braveSearchApiKey', 'googleSearchApiKey', 'googleSearchCx', 'tmdbApiKey', 'aiApiKey'].forEach((key) => {
       if (typeof keys[key] === 'string' && keys[key].trim()) {
         store.data.settings.apiKeys[key] = keys[key].trim();
       }
     });
+    if (typeof req.body.apiKeys?.aiBaseUrl === 'string' && req.body.apiKeys.aiBaseUrl.trim()) {
+      const baseUrl = safeHttpUrl(req.body.apiKeys.aiBaseUrl.trim());
+      if (!baseUrl) throw httpError(400, 'URL du service IA invalide.');
+      store.data.settings.apiKeys.aiBaseUrl = baseUrl;
+    }
     if (req.body.simulation) {
       if (typeof req.body.simulation.autoPost === 'boolean') store.data.settings.simulation.autoPost = req.body.simulation.autoPost;
       if (req.body.simulation.intervalMinutes !== undefined) {

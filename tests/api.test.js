@@ -55,6 +55,9 @@ test('parcourt les fonctionnalités principales de l’API', async (t) => {
     const created = await request('/api/posts', { method: 'POST', body: { body: 'Publication de test', imageUrl: '' } });
     assert.equal(created.status, 201);
     assert.equal(created.data.post.body, 'Publication de test');
+    const updated = await request(`/api/posts/${created.data.post.id}`, { method: 'PATCH', body: { body: 'Publication modifiée', imageUrl: '' } });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.data.post.body, 'Publication modifiée');
     const deleted = await request(`/api/posts/${created.data.post.id}`, { method: 'DELETE' });
     assert.equal(deleted.status, 204);
   });
@@ -65,6 +68,10 @@ test('parcourt les fonctionnalités principales de l’API', async (t) => {
     const comment = await request(`/api/posts/${post.id}/comments`, { method: 'POST', body: { body: 'Belle perspective !' } });
     assert.equal(comment.status, 201);
     assert.ok(comment.data.post.comments.some((item) => item.body === 'Belle perspective !'));
+    const parent = comment.data.post.comments.find((item) => item.body === 'Belle perspective !');
+    const reply = await request(`/api/posts/${post.id}/comments`, { method: 'POST', body: { body: 'Réponse imbriquée', parentCommentId: parent.id } });
+    assert.equal(reply.status, 201);
+    assert.equal(reply.data.post.comments.find((item) => item.body === 'Réponse imbriquée').parentCommentId, parent.id);
     const reaction = await request(`/api/posts/${post.id}/reaction`, { method: 'PUT', body: { type: 'like' } });
     assert.equal(reaction.status, 200);
     assert.equal(reaction.data.post.userReaction, 'like');
@@ -92,6 +99,25 @@ test('parcourt les fonctionnalités principales de l’API', async (t) => {
     assert.equal(imported.data.duplicate, true);
   });
 
+  await t.test('gère les favoris, la découverte et les rencontres', async () => {
+    const favorite = await request('/api/profiles/prf_hermione_granger/favorite', { method: 'POST' });
+    assert.equal(favorite.status, 200);
+    assert.equal(favorite.data.favorite, true);
+    const favorites = await request('/api/favorites');
+    assert.ok(favorites.data.profiles.some((profile) => profile.id === 'prf_hermione_granger'));
+    const discover = await request('/api/discover');
+    assert.equal(discover.status, 200);
+    assert.ok(Array.isArray(discover.data.suggestedProfiles));
+    assert.ok(Array.isArray(discover.data.popularPosts));
+    assert.ok(Array.isArray(discover.data.trending));
+    const activity = await request('/api/me/activity');
+    assert.equal(activity.status, 200);
+    assert.ok(Array.isArray(activity.data.activities));
+    const meeting = await request('/api/profiles/prf_aloy/meet', { method: 'POST' });
+    assert.equal(meeting.status, 201);
+    assert.ok(meeting.data.conversation.messages.length > 0);
+  });
+
   await t.test('consult et personnalise un profil', async () => {
     const detail = await request('/api/profiles/prf_elizabeth_olsen');
     assert.equal(detail.status, 200);
@@ -116,6 +142,13 @@ test('parcourt les fonctionnalités principales de l’API', async (t) => {
     assert.equal(sent.status, 201);
     assert.ok(sent.data.conversation.messages.length >= before.data.conversation.messages.length + 2);
     assert.match(sent.data.reply.body, /cinéma|film/i);
+    if (sent.data.reply.choices.length) {
+      const chosen = await request('/api/conversations/conv_demo_elizabeth/messages', {
+        method: 'POST',
+        body: { choiceId: sent.data.reply.choices[0].id },
+      });
+      assert.equal(chosen.status, 201);
+    }
     const created = await request('/api/conversations', { method: 'POST', body: { profileId: 'prf_aloy' } });
     assert.equal(created.status, 201);
     const reply = await request(`/api/conversations/${created.data.conversation.id}/messages`, {
@@ -138,6 +171,8 @@ test('parcourt les fonctionnalités principales de l’API', async (t) => {
     const attendance = await request(`/api/events/${event.data.event.id}/toggle-attendance`, { method: 'POST' });
     assert.equal(attendance.status, 200);
     assert.equal(attendance.data.isAttending, false);
+    const eventMeeting = await request('/api/events/event_cine/meet', { method: 'POST', body: { profileId: 'prf_nefertari_vivi' } });
+    assert.equal(eventMeeting.status, 201);
     const notifications = await request('/api/notifications');
     assert.equal(notifications.status, 200);
     await request('/api/notifications/read-all', { method: 'POST' });
@@ -152,14 +187,20 @@ test('parcourt les fonctionnalités principales de l’API', async (t) => {
     const response = await request('/api/settings', {
       method: 'PATCH',
       body: {
-        apiKeys: { braveSearchApiKey: 'cle-de-test', googleSearchApiKey: '', googleSearchCx: '' },
+        apiKeys: { braveSearchApiKey: 'cle-de-test', googleSearchApiKey: '', googleSearchCx: '', tmdbApiKey: 'tmdb-de-test', aiApiKey: 'ia-de-test', aiBaseUrl: 'https://api.mistral.ai/v1' },
         simulation: { autoPost: false, intervalMinutes: 30 },
       },
     });
     assert.equal(response.status, 200);
     assert.equal(response.data.settings.apiKeys.braveSearchApiKey, true);
+    assert.equal(response.data.settings.apiKeys.tmdbApiKey, true);
+    assert.equal(response.data.settings.apiKeys.aiApiKey, true);
     assert.equal(JSON.stringify(response.data).includes('cle-de-test'), false);
+    assert.equal(JSON.stringify(response.data).includes('tmdb-de-test'), false);
+    assert.equal(JSON.stringify(response.data).includes('ia-de-test'), false);
     assert.equal(store.data.settings.apiKeys.braveSearchApiKey, 'cle-de-test');
+    store.data.settings.apiKeys.aiApiKey = '';
+    store.data.settings.apiKeys.tmdbApiKey = '';
     assert.equal(store.data.settings.simulation.intervalMinutes, 30);
   });
 

@@ -2,11 +2,13 @@ const { id, now, cleanText, normalizeText } = require('./utils');
 const {
   getProfile,
   getUser,
+  canRomance,
   updateRelationship,
   addNotification,
   toggleFollow,
   conversationBetween,
 } = require('./social');
+const { generateConversationResponse } = require('./ai');
 
 const STOP_WORDS = new Set([
   'bonjour', 'salut', 'cest', 'cet', 'cette', 'avec', 'pour', 'dans', 'vous', 'votre', 'nos', 'notre',
@@ -148,9 +150,21 @@ async function runSimulation(store, targetUserId = null) {
       };
       store.data.conversations.push(conversation);
     }
-    const body = generateReply(character, conversation, 'Raconte-moi ta journée et tes passions.', targetProfile.name);
-    conversation.messages.push({ id: id('msg'), senderProfileId: character.id, body, createdAt: now() });
-    conversation.context = { lastTopic: extractTopic(body) || character.interests?.[0] || '', messageCount: conversation.messages.length };
+    const aiResult = await generateConversationResponse({
+      profile: character,
+      conversation,
+      userMessage: 'Raconte-moi ta journée et tes passions.',
+      targetName: targetProfile.name,
+      apiKey: store.data.settings.apiKeys.aiApiKey || process.env.MISTRAL_API_KEY || '',
+      baseUrl: store.data.settings.apiKeys.aiBaseUrl || process.env.MISTRAL_API_BASE_URL || '',
+    });
+    let body = aiResult.body;
+    const normalizedBody = normalizeText(body);
+    if (/sexe|nu|intime|bain ensemble/.test(normalizedBody) || (!canRomance(store, character.id, targetProfile.id) && /amour|amoureuse|rencard/.test(normalizedBody))) {
+      body = 'Parlons de nos passions et organisons une rencontre amicale au Café Lumière.';
+    }
+    conversation.messages.push({ id: id('msg'), senderProfileId: character.id, body, choices: aiResult.choices, aiMode: aiResult.mode, createdAt: now() });
+    conversation.context = { ...conversation.context, lastTopic: extractTopic(body) || character.interests?.[0] || '', messageCount: conversation.messages.length, aiMode: aiResult.mode };
     conversation.updatedAt = now();
     updateRelationship(store, character.id, targetProfile.id, { affection: 2 }, 'Message simulé');
     addNotification(store, targetProfile.id, 'message', `${character.name} vous a envoyé un message.`, '#messages');
